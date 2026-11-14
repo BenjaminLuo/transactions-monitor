@@ -21,7 +21,7 @@ class Write:
     """One insert or update to apply in the same transaction as the audit event."""
 
     collection: str
-    op: Literal["insert", "update"]
+    op: Literal["insert", "update", "update_many"]
     document: dict[str, Any] | None = None  # insert
     filter: dict[str, Any] | None = None  # update
     update: dict[str, Any] | None = None  # update, e.g. {"$set": {...}}
@@ -88,12 +88,17 @@ async def write_with_audit(
                 if w.document is None:
                     raise ValueError(f"Insert write on {w.collection} missing document")
                 await col.insert_one(dict(w.document), session=session)
-            elif w.op == "update":
+            elif w.op in ("update", "update_many"):
                 if w.filter is None or w.update is None:
                     raise ValueError(f"Update write on {w.collection} missing filter/update")
-                result = await col.update_one(w.filter, w.update, session=session)
-                if result.matched_count != 1:
-                    raise ValueError(f"Missing or changed document for audited update in {w.collection}")
+                if w.op == "update_many":
+                    await col.update_many(w.filter, w.update, session=session)
+                else:
+                    # A single-document update must hit its document, or the whole
+                    # audited transaction aborts (guards against concurrent changes).
+                    result = await col.update_one(w.filter, w.update, session=session)
+                    if result.matched_count != 1:
+                        raise ValueError(f"Missing or changed document for audited update in {w.collection}")
             else:
                 raise ValueError(f"Unsupported write op: {w.op}")
 

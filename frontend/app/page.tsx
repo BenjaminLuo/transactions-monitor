@@ -60,7 +60,11 @@ export default function Home() {
 
   const health = useQuery({ queryKey: ["health"], queryFn: api.health });
   const principals = useQuery({ queryKey: ["principals"], queryFn: api.principals });
-  const people = principals.data?.principals.filter((person) => person.type === "human") ?? [];
+  // Display aliases only: API requests and stored audit identities keep their IDs.
+  const people = principals.data?.principals
+    .filter((person) => person.type === "human")
+    .map((person) => person._id === "ana" ? { ...person, name: "Tixa" }
+      : person._id === "sam" ? { ...person, name: "Facundo" } : person) ?? [];
   const queue = useQuery({ queryKey: ["transactions"], queryFn: () => api.transactions(), enabled: Boolean(principals.data && principalId) });
   const transactions = queue.data?.transactions ?? [];
   const focusedTxn = transactions.find((txn) => txn.txn_id === focusedTxnId);
@@ -139,12 +143,15 @@ export default function Home() {
 
   const simulateQueue = useMutation({
     mutationFn: (mode: "random" | "signals") =>
-      api.simulate({ count: mode === "signals" ? 2 : 3, mode, policy_only: true }),
+      api.simulate({ count: mode === "signals" ? 2 : 1, mode, policy_only: false }),
     onMutate: () => {
       setQueueError(null);
       verify.reset();
     },
     onSuccess: async (result) => {
+      // Simulation already attempted these evaluations. In particular, a model
+      // failure must not immediately trigger another attempt via the queue effect.
+      result.failed.forEach((item) => autoAttempted.current.add(item.txn_id));
       setQueueError(result.failed.length ? result.failed.map((item) => `${item.txn_id}: ${item.error}`).join(" · ") : null);
       await Promise.all([
         client.invalidateQueries({ queryKey: ["transactions"] }),
@@ -226,13 +233,11 @@ export default function Home() {
         transactions: old.transactions.map((txn) => txn.txn_id === result.decision.txn_id ? { ...txn, status: result.transaction_status } : txn),
       } : old);
       const learned = result.memory_created.filter((item) => item.kind === "adjustment");
-      if (result.decision.verdict === "approved" && learned.length) {
+      if (learned.length) {
         setAdjustments(learned);
         setChangedRows({});
         setChecksOpen(false);
         setTab("transactions");
-        // Refresh errors belong to the queue: the decision has already succeeded.
-        evaluateQueue.mutate(true);
       }
       await Promise.all([
         client.invalidateQueries({ queryKey: ["transactions"] }),
@@ -339,10 +344,12 @@ export default function Home() {
       {error && <div role="alert" className="border-b border-status-negative-border bg-status-negative-bg px-5 py-3 text-status-negative-fg">{messageOf(error)}</div>}
 
       {!principalId ? <div className="flex flex-1 items-center justify-center p-6">
-        <section aria-labelledby="login-title" className="flex w-full max-w-md flex-col items-center gap-8">
-          <div className="flex items-center gap-4">
-            <AuditFlowMark className="size-14" />
-            <span className="text-3xl font-medium tracking-tight">auditflow ai</span>
+        <section aria-labelledby="login-title" className="flex w-full max-w-sm flex-col items-center gap-8">
+          <div className="flex w-full items-center gap-6">
+            <AuditFlowMark className="size-16 sm:size-20" />
+            <span role="img" aria-label="auditflow ai" className="flex min-w-0 flex-1 justify-between whitespace-pre text-4xl font-extralight sm:text-5xl" style={{ fontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif" }}>
+              {Array.from("auditflow ai").map((character, index) => <span key={index} aria-hidden="true">{character}</span>)}
+            </span>
           </div>
           <h2 id="login-title" className="sr-only">Sign in</h2>
           {principals.isPending && <p role="status" className="flex items-center gap-2 text-sm text-text-muted"><LoaderCircle className="size-4 animate-spin" aria-hidden="true" />Loading…</p>}
@@ -352,7 +359,7 @@ export default function Home() {
               <button type="button" onClick={() => logIn(person._id)}
                 className="flex w-full items-center justify-center gap-3 rounded-lg border border-border-default bg-surface-2/50 px-6 py-4 text-sm text-text-default backdrop-blur-sm transition-all duration-200 hover:bg-surface-3/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus">
                 <MicrosoftLogo className="size-5 shrink-0" />
-                <span className="font-light" style={{ fontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif" }}>
+                <span className="whitespace-nowrap font-light" style={{ fontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif" }}>
                   Sign in as {person.name}<span className="text-text-muted capitalize"> · {person.role}</span>
                 </span>
               </button>
@@ -405,7 +412,7 @@ export default function Home() {
             </div>
             {tab === "transactions" && <>
               <p className="ml-auto text-xs text-text-muted">{transactions.length} transactions · {transactions.filter((txn) => txn.status === "awaiting_review").length} awaiting review</p>
-              <Button variant="action-sm" disabled={busy || !queue.data} onClick={() => simulateQueue.mutate("random")} title="Pull 3 random transactions from the consolidated CSV and run policy checks">
+              <Button variant="action-sm" disabled={busy || !queue.data} onClick={() => simulateQueue.mutate("random")} title="Pull 1 random transaction from the consolidated CSV and evaluate it">
                 {simulateQueue.isPending && simulateQueue.variables === "random" ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
                 Simulate CSV
               </Button>
@@ -426,8 +433,7 @@ export default function Home() {
               <div className="flex items-start justify-between gap-3"><h3 className="flex items-center gap-2 text-lg font-medium"><Sparkles className="size-5" aria-hidden="true" />Memory updated</h3>
                 <button type="button" aria-label="Dismiss memory update" onClick={() => { setAdjustments([]); setChangedRows({}); }} className="rounded p-1 focus-visible:outline-2 focus-visible:outline-border-focus"><X className="size-5" /></button></div>
               {adjustments.map((item) => <p key={item.memory_id} className="mt-1 text-sm leading-relaxed">{item.text}</p>)}
-              <p className="mt-1 text-sm font-medium">{evaluateQueue.isPending ? "Applying the new guidance to undecided transactions…" : `${changedEntries.length} recommendation${changedEntries.length === 1 ? "" : "s"} changed`}</p>
-              {queueError && <Button variant="ghost" className="mt-3" disabled={busy} onClick={() => evaluateQueue.mutate(true)}>Retry applying memory</Button>}
+              <p className="mt-1 text-sm font-medium">New evaluations will consider this guidance.</p>
             </div>}
             {queueError && <div role="alert" className="mb-4 rounded-lg border border-status-negative-border bg-status-negative-bg p-4 text-status-negative-fg">{queueError}</div>}
             {changedEntries.length > 0 && <div aria-live="polite" className="mb-4 flex flex-col gap-2">

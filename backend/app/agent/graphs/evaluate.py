@@ -23,12 +23,14 @@ Invariants enforced:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
 from app.agent.checks import CHECKS, DEFAULT_POLICIES
+from app.db.audit import Write
 from app.agent.graphs._deps import (
     agent_actor,
     make_insert,
@@ -46,6 +48,22 @@ from app.db import get_db
 logger = logging.getLogger(__name__)
 
 
+class ModelUnavailableError(RuntimeError):
+    """The LLM could not be reached after retries; no evaluation was written."""
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    return bool(names & {"RateLimitError", "ModelRateLimitError", "ResourceExhausted", "TooManyRequests"}) or any(
+        value == 429
+        for value in (
+            getattr(exc, "status_code", None),
+            getattr(exc, "code", None),
+            getattr(getattr(exc, "response", None), "status_code", None),
+        )
+    )
+
+
 # ---------------------------------------------------------------------------
 # Graph State (docs/contracts.md §7)
 # ---------------------------------------------------------------------------
@@ -57,6 +75,8 @@ class EvalState(TypedDict, total=False):
     txn_id: str
     principal_id: str
     refresh: bool
+    simulation: bool
+    insert_customer: bool
     txn: Dict[str, Any]
     customer: Dict[str, Any]
     policy: Dict[str, Any]
@@ -75,12 +95,19 @@ class EvalState(TypedDict, total=False):
 
 async def load(state: EvalState) -> Dict[str, Any]:
     """Load transaction, customer profile, and active policy from MongoDB."""
+    if state.get("simulation"):
+        # The simulator supplies a fresh transaction without writing it first.
+        # It becomes visible only with its successful, audited evaluation.
+        return {"txn": state["txn"], "customer": state["customer"], "policy": state["policy"]}
+
     db = get_db()
     txn_id = state["txn_id"]
 
     txn = await db["transactions"].find_one({"txn_id": txn_id}, {"_id": 0})
     if not txn:
         raise KeyError(f"Transaction not found: {txn_id}")
+    if txn.get("status") in {"passed", "rejected"}:
+        raise ValueError(f"Transaction '{txn_id}' already has a decision")
 
     customer = await db["customers"].find_one(
         {"customer_id": txn["customer_id"]}, {"_id": 0}
@@ -88,13 +115,15 @@ async def load(state: EvalState) -> Dict[str, Any]:
     if not customer:
         raise KeyError(f"Customer not found: {txn['customer_id']}")
 
-    existing = None
-    if state.get("refresh"):
-        existing = await db["evaluations"].find_one(
-            {"txn_id": txn_id, "status": "awaiting_review"}, {"_id": 0},
-            sort=[("created_at", -1), ("eval_id", -1)],
-        )
-        if existing and any(c.get("override") is not None for c in existing.get("checks", [])):
+    existing = await db["evaluations"].find_one(
+        {"txn_id": txn_id, "status": {"$ne": "superseded"}}, {"_id": 0},
+        sort=[("created_at", -1), ("eval_id", -1)],
+    )
+    if existing:
+        if existing.get("status") == "decided":
+            raise ValueError(f"Transaction '{txn_id}' already has a decision")
+        has_overrides = any(c.get("override") is not None for c in existing.get("checks", []))
+        if has_overrides or (txn.get("status") == "awaiting_review" and not state.get("refresh")):
             return {"txn": txn, "customer": customer, "evaluation": existing}
 
     policy = await db["policies"].find_one(
@@ -207,31 +236,24 @@ async def recommend(state: EvalState) -> Dict[str, Any]:
 
     structured_llm = get_structured_llm(RecommendOutput)
 
+    # Retry transient or invalid-output failures, but stop on provider quota
+    # errors. A provider outage must never be stored as a "no_pass" judgment.
     last_err: Exception | None = None
-    for attempt in range(2):
+    for attempt, delay in enumerate((0, 3, 8)):
+        if delay:
+            await asyncio.sleep(delay)
         try:
             output: RecommendOutput = await structured_llm.ainvoke(messages)
             return {"llm_output": output.model_dump()}
         except Exception as exc:
             last_err = exc
-            logger.warning("recommend LLM attempt %d failed: %s", attempt + 1, exc)
+            logger.warning("recommend LLM attempt %d failed: %s", attempt + 1, type(exc).__name__)
+            if _is_quota_error(exc):
+                break
 
-    # Fallback per docs/plan-agent.md Risks: mark judgment checks no_pass on parse failure
-    fallback = RecommendOutput(
-        judgment_checks=[
-            {
-                "criterion_id": c["id"],
-                "result": "no_pass",
-                "evidence": f"model output invalid ({last_err})",
-                "explanation": f"Automatic judgment evaluation failed to parse model output ({last_err}); escalated for manual review.",
-                "precedents_used": [],
-                "adjustments_used": [],
-            }
-            for c in judgment_criteria
-        ],
-        rationale="Automatic evaluation failed to parse model judgment; escalated for manual review.",
-    )
-    return {"llm_output": fallback.model_dump()}
+    raise ModelUnavailableError(
+        f"The model could not evaluate the judgment criteria ({type(last_err).__name__})."
+    ) from last_err
 
 
 async def save_evaluation(state: EvalState) -> Dict[str, Any]:
@@ -242,8 +264,7 @@ async def save_evaluation(state: EvalState) -> Dict[str, Any]:
     txn = state["txn"]
     customer = state.get("customer") or {}
     policy = state["policy"]
-    principal_id = state.get("principal_id") or "ana"
-    refresh = bool(state.get("refresh", False))
+    principal_id = state["principal_id"]
     hard_by_id = {c["criterion_id"]: c for c in state.get("checks", [])}
 
     amount = float(txn.get("amount") or 0)
@@ -370,9 +391,19 @@ async def save_evaluation(state: EvalState) -> Dict[str, Any]:
         "created_at": now,
     }
 
+    # Exactly one live evaluation per transaction.
+    # - On a refresh, the evaluation this run started from is superseded only if it
+    #   is unchanged (no override was made meanwhile); otherwise the write aborts.
+    # - Any other undecided evaluation left behind by a re-queued transaction is
+    #   superseded too.
     writes = []
     previous = state.get("previous_evaluation")
-    if refresh and previous:
+    stale_filter: Dict[str, Any] = {"txn_id": txn["txn_id"], "status": "awaiting_review"}
+    if state.get("simulation"):
+        if state.get("insert_customer"):
+            writes.append(make_insert("customers", customer))
+        writes.append(make_insert("transactions", {**txn, "status": "awaiting_review"}))
+    elif previous:
         writes.append(
             make_update(
                 "evaluations",
@@ -380,14 +411,23 @@ async def save_evaluation(state: EvalState) -> Dict[str, Any]:
                 {"$set": {"status": "superseded"}},
             )
         )
-    writes.extend([
-        make_insert("evaluations", evaluation_doc),
-        make_update(
-            "transactions",
-            {"txn_id": txn["txn_id"]},
-            {"$set": {"status": "awaiting_review"}},
-        ),
-    ])
+        stale_filter["eval_id"] = {"$ne": previous["eval_id"]}
+    if not state.get("simulation"):
+        writes.append(
+            Write(
+                collection="evaluations", op="update_many",
+                filter=stale_filter, update={"$set": {"status": "superseded"}},
+            )
+        )
+    writes.append(make_insert("evaluations", evaluation_doc))
+    if not state.get("simulation"):
+        writes.append(
+            make_update(
+                "transactions",
+                {"txn_id": txn["txn_id"], "status": txn["status"]},
+                {"$set": {"status": "awaiting_review"}},
+            )
+        )
 
     await write_with_audit(
         actor=actor,
@@ -404,7 +444,7 @@ async def save_evaluation(state: EvalState) -> Dict[str, Any]:
         writes=writes,
     )
 
-    return {"checks": merged_checks, "evaluation": evaluation_doc}
+    return {"checks": merged_checks, "evaluation": evaluation_doc, "txn": {**txn, "status": "awaiting_review"}}
 
 
 # ---------------------------------------------------------------------------
