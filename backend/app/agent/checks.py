@@ -1156,226 +1156,7 @@ CHECKS: Dict[str, Callable[[dict, dict, dict, Any], Awaitable[dict]]] = {
 }
 
 # ---------------------------------------------------------------------------
-# 6. Default Policy Checklists (Contracts §3.4 & Plan-Scenarios §Policies)
-# ---------------------------------------------------------------------------
-_COMMON_RULES = [
-    {"rule_id": "D-01", "role": "analyst", "max_amount": 50000, "can_override_hard_fail": True},
-    {"rule_id": "D-02", "role": "supervisor", "max_amount": None, "can_override_hard_fail": True},
-]
-
-_SHARED_HARD_CRITERIA = [
-    {
-        "id": "C-01",
-        "description": "Counterparty not on a sanctions list",
-        "kind": "hard",
-        "check": "sanctions_screen",
-        "params": {"names": DEFAULT_SANCTIONED_NAMES},
-        "regulation_ref": "Canadian sanctions law (SEMA / OSFI / PCMLTFA s. 7.1)",
-    },
-    {
-        "id": "C-02",
-        "description": "Customer account active and in good standing",
-        "kind": "hard",
-        "check": "account_ok",
-        "params": {},
-        "regulation_ref": "Bank Act / PCMLTFA KYC Provisions",
-    },
-    {
-        "id": "C-03",
-        "description": "No duplicate transaction within clearing window",
-        "kind": "hard",
-        "check": "duplicate",
-        "params": {"lookback_days": 30},
-        "regulation_ref": "Payments Canada Rule A4",
-    },
-    {
-        "id": "A-01",
-        "description": "Processed amount matches source documentation",
-        "kind": "hard",
-        "check": "amount_mismatch_check",
-        "params": {},
-        "regulation_ref": "Payments Canada Rule A4 / Reconciliation Controls",
-    },
-    {
-        "id": "S-01",
-        "description": "Deterministic risk and compliance flags cleared",
-        "kind": "hard",
-        "check": "compliance_risk_screen",
-        "params": {},
-        "regulation_ref": "PCMLTFA s. 7",
-    },
-]
-
-_JUDGMENT_AMOUNT = {
-    "id": "C-04",
-    "description": "Amount consistent with the customer's usual profile",
-    "kind": "judgment",
-    "check": None,
-    "params": {"ratio_hint": 3},
-    "regulation_ref": "FINTRAC suspicious-transaction indicators",
-}
-
-DEFAULT_POLICIES: Dict[str, Dict[str, Any]] = {
-    "wire": {
-        "txn_type": "wire",
-        "version": 1,
-        "active": True,
-        "decision_rules": _COMMON_RULES,
-        "criteria": [
-            *_SHARED_HARD_CRITERIA,
-            {
-                "id": "W-01",
-                "description": "Originator and beneficiary information complete",
-                "kind": "hard",
-                "check": "travel_rule_fields",
-                "params": {},
-                "regulation_ref": "FINTRAC travel rule (PCMLTFA Regulations s. 138-141)"
-            },
-            {
-                "id": "W-02",
-                "description": "Mandatory reporting threshold for international EFT ($10,000 CAD)",
-                "kind": "hard",
-                "check": "eft_report_threshold",
-                "params": {"threshold": 10000},
-                "regulation_ref": "PCMLTFA s. 9.1 (FINTRAC EFTR)"
-            },
-            {
-                "id": "M-01",
-                "description": "Ministerial Directive compliance (Russia, Iran, DPRK)",
-                "kind": "hard",
-                "check": "ministerial_directives_screen",
-                "params": {},
-                "regulation_ref": "PCMLTFA s. 11.42 Ministerial Directives"
-            },
-            {
-                "id": "R-01",
-                "description": "Currency eligible for domestic clearing (CAD/USD)",
-                "kind": "hard",
-                "check": "currency_clearing_check",
-                "params": {},
-                "regulation_ref": "Payments Canada Lynx Rules"
-            },
-            _JUDGMENT_AMOUNT,
-            {
-                "id": "W-03",
-                "description": "Payment purpose and routing consistency",
-                "kind": "judgment",
-                "check": None,
-                "params": {},
-                "regulation_ref": "FINTRAC guidance on payment monitoring"
-            }
-        ]
-    },
-    "cheque": {
-        "txn_type": "cheque",
-        "version": 1,
-        "active": True,
-        "decision_rules": _COMMON_RULES,
-        "criteria": [
-            *_SHARED_HARD_CRITERIA,
-            {
-                "id": "Q-01",
-                "description": "Cheque date is valid (not stale-dated > 180 days, not post-dated)",
-                "kind": "hard",
-                "check": "cheque_date_valid",
-                "params": {"max_age_days": 180},
-                "regulation_ref": "Payments Canada Rule A1 / Bills of Exchange Act s. 26"
-            },
-            {
-                "id": "Q-02",
-                "description": "Statutory hold period applied complies with access to funds limits",
-                "kind": "hard",
-                "check": "hold_period_applied",
-                "params": {},
-                "regulation_ref": "Bank Act Access to Funds Regulations SOR/2012-24"
-            },
-            {
-                "id": "R-01",
-                "description": "Currency eligible for domestic clearing (CAD/USD)",
-                "kind": "hard",
-                "check": "currency_clearing_check",
-                "params": {},
-                "regulation_ref": "Payments Canada Rule A1"
-            },
-            _JUDGMENT_AMOUNT,
-        ]
-    },
-    "interac": {
-        "txn_type": "interac",
-        "version": 1,
-        "active": True,
-        "decision_rules": _COMMON_RULES,
-        "criteria": [
-            *_SHARED_HARD_CRITERIA,
-            {
-                "id": "I-01",
-                "description": "Interac e-Transfer within statutory and operating limits",
-                "kind": "hard",
-                "check": "interac_limits_check",
-                "params": {"single_limit": 3000},
-                "regulation_ref": "Interac Corp Operating Regulations"
-            },
-            {
-                "id": "I-02",
-                "description": "Interac fraud velocity and account takeover screening",
-                "kind": "hard",
-                "check": "interac_velocity_check",
-                "params": {},
-                "regulation_ref": "CAFC & Interac Fraud Guidelines"
-            },
-            _JUDGMENT_AMOUNT,
-        ]
-    },
-    "eft": {
-        "txn_type": "eft",
-        "version": 1,
-        "active": True,
-        "decision_rules": _COMMON_RULES,
-        "criteria": [
-            *_SHARED_HARD_CRITERIA,
-            {
-                "id": "R-01",
-                "description": "Currency eligible for domestic ACSS clearing (CAD/USD)",
-                "kind": "hard",
-                "check": "currency_clearing_check",
-                "params": {},
-                "regulation_ref": "Payments Canada Rule A1"
-            },
-            _JUDGMENT_AMOUNT,
-        ]
-    },
-    "pad": {
-        "txn_type": "pad",
-        "version": 1,
-        "active": True,
-        "decision_rules": _COMMON_RULES,
-        "criteria": [
-            *_SHARED_HARD_CRITERIA,
-            {
-                "id": "R-01",
-                "description": "Currency eligible for domestic ACSS PAD clearing (CAD/USD)",
-                "kind": "hard",
-                "check": "currency_clearing_check",
-                "params": {},
-                "regulation_ref": "Payments Canada Rule H1"
-            },
-            _JUDGMENT_AMOUNT,
-        ]
-    },
-    "bill_payment": {
-        "txn_type": "bill_payment",
-        "version": 1,
-        "active": True,
-        "decision_rules": _COMMON_RULES,
-        "criteria": [
-            *_SHARED_HARD_CRITERIA,
-            _JUDGMENT_AMOUNT,
-        ]
-    },
-}
-
-# ---------------------------------------------------------------------------
-# 7. Master Preliminary Screening Function
+# 6. Master Preliminary Screening Function
 # ---------------------------------------------------------------------------
 async def run_preliminary_screening(
     txn: dict,
@@ -1393,7 +1174,7 @@ async def run_preliminary_screening(
         txn: Transaction payload conforming to docs/contracts.md §3.3
         customer: Optional customer profile conforming to docs/contracts.md §3.2
         policy: Optional policy checklist conforming to docs/contracts.md §3.4.
-                If omitted, loads the active policy for txn['type'] from DEFAULT_POLICIES.
+                If omitted, lazy-loads the active policy for txn['type'] from MongoDB (cached).
         db: Optional database handle (AsyncMongoClient / sync MongoClient).
         params_override: Optional parameter overrides for checks.
 
@@ -1419,18 +1200,13 @@ async def run_preliminary_screening(
     txn_id = txn.get("txn_id", "TXN-UNKNOWN")
     txn_type = str(txn.get("type", "wire")).lower()
 
-    # Determine Active Policy
+    # Determine Active Policy (lazy-loaded & cached from MongoDB)
     if not policy:
-        if db is not None:
-            try:
-                if hasattr(db, "policies") and hasattr(db.policies, "find_one"):
-                    fetched_policy = await db.policies.find_one({"txn_type": txn_type, "active": True})
-                    if fetched_policy:
-                        policy = fetched_policy
-            except Exception:
-                pass
+        from app.db.policies import get_active_policy
+
+        policy = await get_active_policy(txn_type)
         if not policy:
-            policy = DEFAULT_POLICIES.get(txn_type) or DEFAULT_POLICIES.get("wire")
+            raise KeyError(f"No active policy in MongoDB for txn_type={txn_type}")
 
     criteria = policy.get("criteria", [])
     policy_version = policy.get("version", 1)
@@ -1461,9 +1237,13 @@ async def run_preliminary_screening(
             outcome = await check_fn(txn, customer or {}, params, db)
             res = outcome.get("result", "pass")
             evidence = outcome.get("evidence", "")
+            explanation = outcome.get("explanation") or evidence
+            facts = outcome.get("facts") or []
         except Exception as e:
             res = "no_pass"
             evidence = f"Check '{check_name}' execution error: {str(e)}"
+            explanation = evidence
+            facts = []
 
         check_entry = {
             "criterion_id": c_id,
@@ -1471,7 +1251,11 @@ async def run_preliminary_screening(
             "kind": "hard",
             "source": "rule",
             "result": res,  # 'pass' | 'no_pass' | 'flag'
+            "effective_result": res,
+            "override": None,
             "evidence": evidence,
+            "explanation": explanation,
+            "facts": facts,
             "regulation_ref": regulation_ref,
             "precedents_used": [],
             "adjustments_used": []

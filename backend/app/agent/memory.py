@@ -4,23 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from app.db import get_db
+from app.db import get_cached_criterion_label, get_db
 
 VECTOR_INDEX = "memory_text_idx"
 INDEX_NAME = VECTOR_INDEX
-
-_CRITERION_LABELS: Dict[str, str] = {
-    "C-01": "Canadian sanctions screening",
-    "C-02": "account status check",
-    "C-03": "duplicate item clearing",
-    "C-04": "customer profile amount consistency",
-    "C-05": "24-hour structuring aggregation",
-    "W-01": "FINTRAC Travel Rule originator and beneficiary address",
-    "W-02": "FINTRAC EFT reporting threshold",
-    "W-03": "wire business purpose",
-    "Q-01": "cheque date validity",
-    "Q-02": "cheque hold period",
-}
 
 
 def precedent_text_template(
@@ -82,7 +69,7 @@ def build_structured_query(
         criteria_phrases = []
         for chk in failed_criteria:
             cid = chk.get("criterion_id", "")
-            label = _CRITERION_LABELS.get(cid, chk.get("description", cid))
+            label = get_cached_criterion_label(cid, chk.get("description", cid))
             evidence = chk.get("evidence", "")
             phrase = f"{cid} {label}".strip()
             if evidence:

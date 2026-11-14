@@ -29,7 +29,7 @@ from typing import Any, Dict, List, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from app.agent.checks import CHECKS, DEFAULT_POLICIES
+from app.agent.checks import CHECKS
 from app.db.audit import Write
 from app.agent.graphs._deps import (
     agent_actor,
@@ -43,7 +43,7 @@ from app.agent.llm import get_structured_llm
 from app.agent.memory import active_adjustments, build_structured_query, search_memory
 from app.agent.prompts import build_recommend_messages
 from app.agent.schemas import RecommendOutput
-from app.db import get_db
+from app.db import get_active_policy, get_db
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +130,7 @@ async def load(state: EvalState) -> Dict[str, Any]:
         {"txn_type": txn["type"], "active": True}, {"_id": 0}
     )
     if not policy:
-        policy = DEFAULT_POLICIES.get(txn["type"])
+        policy = await get_active_policy(txn["type"])
     if not policy:
         raise KeyError(f"No active policy for txn_type={txn['type']}")
 

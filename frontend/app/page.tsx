@@ -453,11 +453,11 @@ export default function Home() {
                       changed ? "border-2 border-status-positive-border bg-status-positive-bg" : txn.override_count > 0 ? "border-status-info-border bg-status-info-bg" : focusedTxnId === txn.txn_id ? "border-accent bg-accent-subtle" : "border-border-subtle bg-surface-1 hover:bg-surface-2")}>
                     <span className="truncate font-mono text-xs font-medium">{txn.txn_id}</span>
                     <span className="truncate text-xs text-text-muted capitalize">{typeof txn.type === "string" ? txn.type.replaceAll("_", " ") : "Unknown type"}</span>
-                    <span className="truncate">{txn.customer_name}<span className="ml-2 text-xs text-text-subtle">{incomplete ? "Incomplete transaction" : statusLabels[txn.status]}</span></span>
-                    <span className="font-medium">{Number.isFinite(txn.amount) ? `${txn.currency} ${txn.amount.toLocaleString("en-CA")}` : "Amount unavailable"}</span>
+                    <span className="truncate">{txn.customer_name ?? "Unknown"}<span className="ml-2 text-xs text-text-subtle">{incomplete ? "Incomplete transaction" : (statusLabels[txn.status] ?? txn.status)}</span></span>
+                    <span className="font-medium">{Number.isFinite(txn.amount) ? `${txn.currency ?? "CAD"} ${txn.amount.toLocaleString("en-CA")}` : "Amount unavailable"}</span>
                     <span className="flex flex-col items-end gap-1">
                       {loading ? <span role="status" className="flex items-center gap-1.5 text-xs text-accent-fg"><LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />Evaluating…</span> : txn.effective_recommendation ? <>
-                        <span className="flex items-center gap-2"><span className="text-xs text-text-muted">{changed ? "changed · " : ""}{txn.failed_checks.length} failed</span>
+                        <span className="flex items-center gap-2"><span className="text-xs text-text-muted">{changed ? "changed · " : ""}{(txn.failed_checks ?? []).length} failed</span>
                           <Badge tone={txn.effective_recommendation === "pass" ? "positive" : "negative"}>{recommendationLabel(txn.effective_recommendation)}</Badge></span>
                         {txn.recommendation && txn.effective_recommendation !== txn.recommendation && <span className="text-xs text-text-muted">Agent: <s>{recommendationLabel(txn.recommendation)}</s></span>}
                         {txn.override_count > 0 && <Badge tone="info" size="sm">{txn.override_count} {txn.override_count === 1 ? "override" : "overrides"}</Badge>}

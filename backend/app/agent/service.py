@@ -3,6 +3,7 @@
 import asyncio
 from typing import Any, Literal
 
+from app.agent.checks import run_preliminary_screening
 from app.agent.graphs._deps import agent_actor, write_with_audit
 from app.agent.graphs.evaluate import evaluate_graph
 from app.agent.graphs.review import review_graph
@@ -11,7 +12,7 @@ from app.agent.memory import active_adjustments, search_memory
 from app.agent.prompts import build_chat_messages
 from app.agent.schemas import AnswerOutput
 from app.agent.simulator import simulate_transactions
-from app.db import get_db
+from app.db import get_active_policies, get_active_policy, get_db
 
 
 async def run_evaluate(*, txn_id: str, principal_id: str, refresh: bool = False) -> dict[str, Any]:
@@ -28,8 +29,7 @@ async def run_evaluate(*, txn_id: str, principal_id: str, refresh: bool = False)
 
 async def run_chat(*, message: str, principal_id: str) -> dict[str, Any]:
     """Answer a general question from active policies and memory (no transaction in focus)."""
-    db = get_db()
-    policies = await db.policies.find({"active": True}, {"_id": 0}).to_list(length=50)
+    policies = await get_active_policies()
     txn_types = [p["txn_type"] for p in policies if p.get("txn_type")]
 
     prec_lists = await asyncio.gather(
@@ -131,3 +131,29 @@ async def run_simulate(
         mode=mode,
         policy_only=policy_only,
     )
+
+
+async def run_policy_evaluate(
+    *,
+    transaction: dict[str, Any],
+    customer: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Stateless deterministic policy evaluation against the active policy in MongoDB."""
+    db = get_db()
+    txn_type = str(transaction.get("type", "wire")).lower()
+    policy = await get_active_policy(txn_type)
+    if not policy:
+        raise KeyError(f"No active policy in MongoDB for txn_type={txn_type}")
+    report = await run_preliminary_screening(
+        txn=transaction,
+        customer=customer,
+        policy=policy,
+        db=db,
+    )
+    return {
+        "policy": policy,
+        "checks": report["checks"],
+        "recommendation": report["recommendation"],
+        "status": report["status"],
+        "policy_version": report["policy_version"],
+    }

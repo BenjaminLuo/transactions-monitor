@@ -1,8 +1,13 @@
 """HTTP request bodies. Contract: docs/contracts.md §4."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
+
+
+class PolicyEvaluateBody(BaseModel):
+    transaction: dict[str, Any]
+    customer: dict[str, Any] | None = None
 
 
 class AskBody(BaseModel):

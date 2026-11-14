@@ -60,8 +60,23 @@ const seededMemories: StoredMemory[] = [
   { memory_id: "MEM-22bb33cc", kind: "precedent", text: "International wire, CAD 11,000: rejected because mandatory beneficiary information was missing.", author_id: "seed", author_name: null, source_txn_id: null, verdict: null, created_at: "2026-11-02T14:00:00Z" },
 ];
 
+type PolicyCriterion = {
+  id: string;
+  description: string;
+  kind: "hard" | "judgment";
+  check?: string | null;
+  params?: Record<string, unknown>;
+  regulation_ref?: string;
+};
+type PolicyDoc = {
+  txn_type: Transaction["type"];
+  version: number;
+  criteria: PolicyCriterion[];
+};
+
 let transactions = freshTransactions();
 let evaluations = new Map<string, Evaluation>();
+let evalPolicies = new Map<string, PolicyDoc>();
 let memories = structuredClone(seededMemories);
 let events: AuditEvent[] = [];
 let serial = 0;
@@ -229,27 +244,79 @@ function checksFor(txn: Transaction): Check[] {
   ];
 }
 
+async function evaluatePolicyEngine(
+  txn: Transaction,
+  customer: Evaluation["customer"],
+  principalId: string,
+): Promise<{ policy: PolicyDoc; checks: Check[]; policy_version: number } | null> {
+  if (typeof window === "undefined") return null;
+  try {
+    const res = await fetch("/api/policies/evaluate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Principal-Id": principalId },
+      body: JSON.stringify({ transaction: txn, customer }),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as { policy: PolicyDoc; checks: Check[]; policy_version: number };
+  } catch {
+    return null;
+  }
+}
+
 async function evaluate(txnId: string, principalId: string, refresh = false): Promise<Evaluation> {
   principal(principalId);
   const txn = transactions.find((item) => item.txn_id === txnId) ?? fail(404, "not_found", "Transaction not found.");
   const previous = latest(txnId);
   if (previous && (!refresh || previous.status === "decided" || previous.checks.some((check) => check.override))) return copy(previous);
   if (previous) previous.status = "superseded";
-  const checks = checksFor(txn);
+  const customer = copy(customers.find((item) => item.customer_id === txn.customer_id)!);
+  const localChecks = checksFor(txn);
+  const remote = await evaluatePolicyEngine(txn, customer, principalId);
+  const checks = remote
+    ? remote.policy.criteria.map((criterion) => {
+        const hard = remote.checks.find((item) => item.criterion_id === criterion.id);
+        if (hard) return hard;
+        const judgment = localChecks.find((item) => item.criterion_id === criterion.id);
+        if (judgment) {
+          return {
+            ...judgment,
+            description: criterion.description,
+            regulation_ref: criterion.regulation_ref ?? judgment.regulation_ref,
+          };
+        }
+        return {
+          criterion_id: criterion.id,
+          description: criterion.description,
+          kind: criterion.kind,
+          source: (criterion.kind === "judgment" ? "llm" : "rule") as Check["source"],
+          result: "pass" as const,
+          effective_result: "pass" as const,
+          override: null,
+          evidence: "Evaluated against active policy.",
+          explanation: "Evaluated against active policy.",
+          facts: [],
+          regulation_ref: criterion.regulation_ref ?? "Bank policy",
+          precedents_used: [],
+          adjustments_used: [],
+        };
+      })
+    : localChecks;
+  const policyVersion = remote?.policy_version ?? 1;
   txn.status = "awaiting_review";
   const recommendation = checks.some((check) => check.result === "no_pass") ? "no_pass" : "pass";
   const evaluation: Evaluation = {
-    eval_id: id("EVAL"), txn_id: txnId, actor: actor(principalId, true), policy_version: 1, checks, recommendation, effective_recommendation: recommendation,
+    eval_id: id("EVAL"), txn_id: txnId, actor: actor(principalId, true), policy_version: policyVersion, checks, recommendation, effective_recommendation: recommendation,
     rationale: recommendation === "pass" ? "All blocking checks pass. A reviewer may approve this transaction, subject to their approval limit."
       : txnId === "TXN-0002" ? "The missing beneficiary address blocks the wire. The unusual amount also needs reviewer context; the memo cannot change the checks."
         : "The payroll cheque is unusually large for this customer. A reviewer can supply context for the judgment check.",
     precedents_used: [...new Set(checks.flatMap((check) => check.precedents_used))],
     adjustments_used: [...new Set(checks.flatMap((check) => check.adjustments_used))],
     thread: [], status: "awaiting_review", created_at: timestamp(), transaction: copy(txn),
-    customer: copy(customers.find((customer) => customer.customer_id === txn.customer_id)!), decision: null,
+    customer, decision: null,
   };
   evaluations.set(evaluation.eval_id, evaluation);
-  await audit({ actor: evaluation.actor, event: "evaluation.created", txn_id: txnId, ref: { collection: "evaluations", id: evaluation.eval_id }, detail: { recommendation, policy_version: 1, failed: checks.filter((check) => check.result === "no_pass").map((check) => check.criterion_id), precedents_used: evaluation.precedents_used, adjustments_used: evaluation.adjustments_used } });
+  if (remote?.policy) evalPolicies.set(evaluation.eval_id, remote.policy);
+  await audit({ actor: evaluation.actor, event: "evaluation.created", txn_id: txnId, ref: { collection: "evaluations", id: evaluation.eval_id }, detail: { recommendation, policy_version: policyVersion, failed: checks.filter((check) => check.result === "no_pass").map((check) => check.criterion_id), precedents_used: evaluation.precedents_used, adjustments_used: evaluation.adjustments_used } });
   return copy(evaluation);
 }
 
@@ -327,8 +394,18 @@ export const fixtures = {
   references: async (evalId: string, criterionId: string): Promise<ReferencesResponse> => {
     await pause(); const evaluation = findEvaluation(evalId);
     const check = evaluation.checks.find((item) => item.criterion_id === criterionId) ?? fail(404, "not_found", "Check not found.");
+    const policyDoc = evalPolicies.get(evalId);
+    const criterion = policyDoc?.criteria.find((item) => item.id === criterionId);
     return copy({ check: { criterion_id: criterionId, result: check.result, effective_result: check.effective_result, override: check.override, source: check.source, evidence: check.evidence, explanation: check.explanation ?? check.evidence, facts: check.facts ?? [] },
-      policy: { txn_type: evaluation.transaction.type, version: evaluation.policy_version, criterion_id: criterionId, description: check.description, kind: check.kind, regulation_ref: check.regulation_ref ?? "Bank policy", params: criterionId === "C-04" ? { ratio_hint: 3 } : {} },
+      policy: {
+        txn_type: policyDoc?.txn_type ?? evaluation.transaction.type,
+        version: policyDoc?.version ?? evaluation.policy_version,
+        criterion_id: criterionId,
+        description: criterion?.description ?? check.description,
+        kind: criterion?.kind ?? check.kind,
+        regulation_ref: criterion?.regulation_ref ?? check.regulation_ref ?? "Bank policy",
+        params: criterion?.params ?? (criterionId === "C-04" ? { ratio_hint: 3 } : {}),
+      },
       adjustments: memories.filter((memory) => check.adjustments_used.includes(memory.memory_id)).map((memory) => ({ memory_id: memory.memory_id, text: memory.text, condition: memory.condition!, author_id: memory.author_id, author_name: memory.author_name, source_txn_id: memory.source_txn_id!, created_at: memory.created_at })),
       precedents: memories.filter((memory) => check.precedents_used.includes(memory.memory_id)).map(({ memory_id, text, author_id, author_name, source_txn_id, verdict, created_at }) => ({ memory_id, text, author_id, author_name, source_txn_id, verdict, created_at })),
     });
@@ -404,7 +481,7 @@ export const fixtures = {
 
 // Scenario controls for local fixture verification; never touch a real backend.
 export async function resetFixtures(): Promise<void> {
-  await auditTail; transactions = freshTransactions(); evaluations = new Map();
+  await auditTail; transactions = freshTransactions(); evaluations = new Map(); evalPolicies = new Map();
   memories = copy(seededMemories); events = []; serial = 0;
 }
 export async function tamperFixtureAudit(seq = 1): Promise<void> {

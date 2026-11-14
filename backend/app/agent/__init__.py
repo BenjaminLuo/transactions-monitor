@@ -3,6 +3,12 @@
 The server imports only these three functions.
 """
 
-from app.agent.service import run_chat, run_evaluate, run_review, run_simulate
+from app.agent.service import (
+    run_chat,
+    run_evaluate,
+    run_policy_evaluate,
+    run_review,
+    run_simulate,
+)
 
-__all__ = ["run_chat", "run_evaluate", "run_review", "run_simulate"]
+__all__ = ["run_chat", "run_evaluate", "run_policy_evaluate", "run_review", "run_simulate"]

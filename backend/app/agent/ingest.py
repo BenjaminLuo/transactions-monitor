@@ -91,7 +91,6 @@ def normalize_csv_row(row: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, An
     sender_address = f"{sender_province}, CA" if sender_province else None
 
     posting_raw = (_clean_str(row.get("posting_status")) or "PENDING").upper()
-    status_map = {"PENDING": "pending", "POSTED": "passed", "RETURNED": "rejected"}
 
     type_specific: Dict[str, Any] = {
         "payment_method": raw_method,
@@ -151,7 +150,7 @@ def normalize_csv_row(row: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, An
         },
         "memo": _clean_str(row.get("description")) or "",
         "created_at": _clean_str(row.get("transaction_datetime")) or "",
-        "status": status_map.get(posting_raw, "pending"),
+        "status": "pending",
         "type_specific": type_specific,
     }
 

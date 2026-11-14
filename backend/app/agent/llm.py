@@ -32,8 +32,8 @@ def get_llm(model_override: Optional[str] = None) -> Any:
         from langchain.chat_models import init_chat_model
 
         if model_spec == "openai:gpt-6-luna":
-            return init_chat_model(model_spec, use_responses_api=True, reasoning={"effort": "none"})
-        return init_chat_model(model_spec, temperature=0)
+            return init_chat_model(model_spec, use_responses_api=True, reasoning={"effort": "none"}, max_retries=0)
+        return init_chat_model(model_spec, temperature=0, max_retries=0)
 
     explicit = os.getenv("LLM_PROVIDER", "").strip().lower()
     if explicit == "openai" or (not explicit and os.getenv("OPENAI_API_KEY")):
@@ -49,6 +49,7 @@ def get_llm(model_override: Optional[str] = None) -> Any:
             model=model_spec,
             temperature=0,
             google_api_key=api_key,
+            max_retries=0,
         )
 
     from langchain.chat_models import init_chat_model

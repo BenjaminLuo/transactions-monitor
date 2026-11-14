@@ -78,15 +78,15 @@ function CheckDetails({ evaluation, busy, overrideBusy, decisionError, principal
     <div className="space-y-4">
       <section className="rounded-lg border border-border-subtle bg-surface-2/50 p-3" aria-label="Transaction summary">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-base font-medium"><span className="capitalize">{transaction.type}</span> · {transaction.currency} {transaction.amount.toLocaleString("en-CA")}</div>
+          <div className="text-base font-medium"><span className="capitalize">{(transaction.type ?? "unknown").replaceAll("_", " ")}</span> · {transaction.currency ?? "CAD"} {typeof transaction.amount === "number" ? transaction.amount.toLocaleString("en-CA") : "—"}</div>
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={resultTone[evaluation.recommendation]} className="px-2.5 py-0.5 text-sm">Agent original: {resultText[evaluation.recommendation]}</Badge>
             {effectiveRecommendation !== evaluation.recommendation && <Badge tone={resultTone[effectiveRecommendation]} className="px-2.5 py-0.5 text-sm">Effective: {resultText[effectiveRecommendation]}</Badge>}
           </div>
         </div>
         <dl className="mt-2 grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-2 2xl:grid-cols-4">
-          <div><dt className="text-text-subtle">Customer</dt><dd>{customer.name}</dd></div>
-          <div><dt className="text-text-subtle">Counterparty</dt><dd>{transaction.counterparty.name}</dd></div>
+          <div><dt className="text-text-subtle">Customer</dt><dd>{customer?.name ?? "Unknown"}</dd></div>
+          <div><dt className="text-text-subtle">Counterparty</dt><dd>{transaction.counterparty?.name ?? "Unknown"}</dd></div>
           <div className="sm:col-span-2"><dt className="text-text-subtle">Transaction memo</dt><dd className="break-words">{transaction.memo || "No memo supplied"}</dd></div>
           <div><dt className="text-text-subtle">Status</dt><dd className="capitalize">{decision ? verdictText[decision.verdict] : transaction.status.replaceAll("_", " ")}</dd></div>
           <div><dt className="text-text-subtle">Policy</dt><dd className="capitalize">{transaction.type} · version {evaluation.policy_version}</dd></div>

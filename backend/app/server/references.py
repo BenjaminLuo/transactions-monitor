@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from app.db import get_db
+from app.db import get_active_policies, get_db, get_policy_by_version
 from app.server.errors import ApiError
 from app.server.serialization import public_data
 
@@ -14,9 +14,7 @@ async def _policy_for_evaluation(evaluation: dict[str, Any]) -> dict[str, Any] |
     txn = await db.transactions.find_one({"txn_id": evaluation["txn_id"]}, NO_ID)
     if txn is None:
         return None
-    return await db.policies.find_one(
-        {"txn_type": txn["type"], "version": evaluation["policy_version"]}, NO_ID
-    )
+    return await get_policy_by_version(txn["type"], evaluation["policy_version"])
 
 
 async def _memories_and_authors(
@@ -126,9 +124,10 @@ async def label_citations(
             policy = await _policy_for_evaluation(evaluation)
             policies = [policy] if policy is not None else []
         else:
-            policies = await get_db().policies.find(
-                {"active": True, "criteria.id": {"$in": list(policy_refs)}}, NO_ID
-            ).sort("txn_type", 1).to_list()
+            policies = [
+                p for p in await get_active_policies()
+                if any(c["id"] in policy_refs for c in p.get("criteria", []))
+            ]
         for policy in policies:
             for criterion in policy["criteria"]:
                 if criterion["id"] in policy_refs:

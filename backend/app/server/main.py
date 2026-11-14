@@ -16,14 +16,14 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import agent
 from app.config import settings
-from app.db import close_client, get_db, ping
+from app.db import close_client, get_db, get_policy_by_version, ping
 from app.db.audit import verify_chain
 from app.server.deps import current_principal
 from app.server.errors import ApiError, install_error_handlers
 from app.server.observability import configure_observability
 from app.server.references import get_check_references, label_citations
 from app.server.schemas import (
-    AskBody, ChatBody, DecideBody, EvaluatePendingBody, OverrideBody, SimulateBody,
+    AskBody, ChatBody, DecideBody, EvaluatePendingBody, OverrideBody, PolicyEvaluateBody, SimulateBody,
 )
 from app.server.serialization import public_data
 
@@ -336,6 +336,7 @@ async def transcribe_speech(
     file: UploadFile = File(...),
     _: dict = Principal,
 ) -> dict[str, Any]:
+    """Transcribe reviewer voice input via ElevenLabs speech-to-text."""
     api_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
     if not api_key:
         raise ApiError(503, "speech_unconfigured", "ElevenLabs speech-to-text is not configured.")
@@ -416,9 +417,7 @@ async def _gate_denial_message(
 ) -> str:
     if txn is None:
         return f"{gate['reason'].rstrip('.')}. Ask an authorized reviewer to review the policy requirements."
-    policy = await get_db().policies.find_one(
-        {"txn_type": txn["type"], "version": evaluation["policy_version"]}, NO_ID,
-    )
+    policy = await get_policy_by_version(txn["type"], evaluation["policy_version"])
     rules = (policy or {}).get("decision_rules", [])
     rule = next((r for r in rules if r["rule_id"] == gate.get("rule_id")), None)
     if rule is None:
@@ -469,6 +468,16 @@ async def decide(eval_id: str, body: DecideBody, principal: dict = Principal) ->
         "transaction_status": result["txn"]["status"],
         "memory_created": result.get("memory_created") or [],
     })
+
+
+@app.post("/policies/evaluate")
+async def evaluate_policies(body: PolicyEvaluateBody, _: dict = Principal) -> dict[str, Any]:
+    """Run stateless deterministic policy checks against active MongoDB policies."""
+    result = await agent.run_policy_evaluate(
+        transaction=body.transaction,
+        customer=body.customer,
+    )
+    return public_data(result)
 
 
 @app.get("/audit")
