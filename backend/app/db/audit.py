@@ -91,7 +91,9 @@ async def write_with_audit(
             elif w.op == "update":
                 if w.filter is None or w.update is None:
                     raise ValueError(f"Update write on {w.collection} missing filter/update")
-                await col.update_one(w.filter, w.update, session=session)
+                result = await col.update_one(w.filter, w.update, session=session)
+                if result.matched_count != 1:
+                    raise ValueError(f"Missing or changed document for audited update in {w.collection}")
             else:
                 raise ValueError(f"Unsupported write op: {w.op}")
 

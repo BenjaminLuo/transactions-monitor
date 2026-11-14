@@ -24,8 +24,16 @@ class Citation(BaseModel):
     ref: str
 
 
+class OverrideAction(BaseModel):
+    type: Literal["override_check"]
+    criterion_id: str
+    result: Literal["pass", "flag", "no_pass"] | None
+    reason: str = ""
+
+
 class AnswerOutput(BaseModel):
     answer: str
+    action: OverrideAction | None = None
     citations: list[Citation] = Field(default_factory=list)
 
 
@@ -34,3 +42,9 @@ class LearnOutput(BaseModel):
     criterion_id: str | None = None
     condition: str | None = None
     text: str | None = None
+
+
+class OverrideGuidance(BaseModel):
+    """The criterion is fixed by code; the model only supplies scoped wording."""
+    condition: str = Field(min_length=1)
+    text: str = Field(min_length=1)
