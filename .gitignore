@@ -20,6 +20,8 @@ eggs/
 .eggs/
 lib/
 lib64/
+# The Python rule above would also hide new frontend source files.
+!frontend/lib/
 parts/
 sdist/
 var/
